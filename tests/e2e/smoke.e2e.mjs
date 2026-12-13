@@ -35,9 +35,9 @@ try {
     const appVersion = await page.evaluate(() => window.velto.appVersion());
     await page.getByLabel(`Version ${appVersion}`).waitFor();
     assert.equal(await page.locator('.app-version').innerText(), `v${appVersion}`);
-    await assert.rejects(() => page.evaluate(() => window.velto.createEntry({ title: '', content: 'x' })), /at least 1/);
+    await assert.rejects(() => page.evaluate(() => window.velto.createEntry({ title: '', content: 'x' })), />=1 characters/);
     await assert.rejects(() => page.evaluate(() => window.velto.setArchived('id', 'yes')), /boolean/i);
-    await assert.rejects(() => page.evaluate(() => window.velto.setSyntaxLanguage('id', 'invalid')), /enum/i);
+    await assert.rejects(() => page.evaluate(() => window.velto.setSyntaxLanguage('id', 'invalid')), /Invalid option/i);
 
     // Empty state -> create a template
     await page.getByText('Create your first entry').click();

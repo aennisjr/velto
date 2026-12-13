@@ -26,7 +26,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "sqlite3": "^6.0.1",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",
@@ -39,7 +39,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "concurrently": "^9.1.2",
     "cross-env": "^10.1.0",
-    "electron": "^44.7.0",
+    "electron": "^44.12.2",
     "esbuild": "^0.28.2",
     "eslint": "^9.0.0",
     "eslint-plugin-react-hooks": "^5.2.0",
