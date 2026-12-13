@@ -11,6 +11,8 @@ import {
 } from '../shared/portability.js';
 import { all, get, loadVariables, reindex, run, setTags, setVariables, transaction } from './entryRepository.js';
 import { EntryFieldsSchema } from '../shared/validators.js';
+import type { VaultHeader } from '../shared/vault.js';
+import { decryptSecretWith, encryptSecretWith, lockVault, readVaultHeader, requireKey, sameVault, unwrapDataKey, writeVaultHeader } from './vault.js';
 
 function tagKey(tags: string[]): string {
     return tags.map((tag) => tag.toLowerCase()).sort().join('\u0000');
@@ -31,6 +33,8 @@ function sameContent(a: ExportedEntry, b: ExportedEntry): boolean {
         a.is_favorite === b.is_favorite &&
         a.is_template === b.is_template &&
         a.is_archived === b.is_archived &&
+        a.is_protected === b.is_protected &&
+        (a.secret ?? '') === (b.secret ?? '') &&
         tagKey(a.tags) === tagKey(b.tags) &&
         variableKey(a.variables) === variableKey(b.variables)
     );
@@ -65,6 +69,8 @@ async function loadAll(db: Database): Promise<ExportedEntry[]> {
         is_favorite: Boolean(row.is_favorite),
         is_template: Boolean(row.is_template),
         is_archived: Boolean(row.is_archived),
+        is_protected: Boolean(row.is_protected),
+        secret: row.is_protected && row.secret != null ? String(row.secret) : undefined,
         created_at: String(row.created_at),
         updated_at: String(row.updated_at),
         last_used_at: row.last_used_at == null ? undefined : String(row.last_used_at),
@@ -73,12 +79,14 @@ async function loadAll(db: Database): Promise<ExportedEntry[]> {
 }
 
 export async function buildLibraryFile(db: Database, appVersion?: string): Promise<LibraryFile> {
+    const vault = await readVaultHeader(db);
     return {
         format: LIBRARY_FORMAT,
         version: LIBRARY_FORMAT_VERSION,
         exported_at: new Date().toISOString(),
         app_version: appVersion,
         categories: (await all(db, 'SELECT name FROM categories ORDER BY name COLLATE NOCASE')).map((row) => String(row.name)),
+        ...(vault ? { vault } : {}),
         entries: await loadAll(db),
     };
 }
@@ -98,6 +106,8 @@ function dedupe(entries: ExportedEntry[]): ExportedEntry[] {
 export async function previewImport(db: Database, file: LibraryFile, fileName: string): Promise<ImportPreview> {
     const local = new Map((await loadAll(db)).map((entry) => [entry.id, entry]));
     const incoming = dedupe(file.entries);
+    const protectedCount = incoming.filter((entry) => entry.is_protected).length;
+    const localVault = await readVaultHeader(db);
     const preview: ImportPreview = {
         fileName,
         exportedAt: file.exported_at,
@@ -106,6 +116,8 @@ export async function previewImport(db: Database, file: LibraryFile, fileName: s
         changed: 0,
         identical: 0,
         newerLocally: 0,
+        protectedCount,
+        needsFilePassword: protectedCount > 0 && localVault !== null && !sameVault(localVault, file.vault),
     };
 
     for (const entry of incoming) {
@@ -150,9 +162,9 @@ function categoryResolver(db: Database): CategoryResolver {
 async function insertEntry(db: Database, entry: ExportedEntry, id: string, resolve: CategoryResolver): Promise<void> {
     await run(
         db,
-        `INSERT INTO entries (id, title, content, fields, syntax_language, description, category_id, is_favorite, is_template, is_archived, created_at, updated_at, last_used_at, use_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, entry.title, entry.content, JSON.stringify(entry.fields), entry.syntax_language, entry.description ?? null, await resolve(entry.category), Number(entry.is_favorite), Number(entry.is_template), Number(entry.is_archived), entry.created_at, entry.updated_at, entry.last_used_at ?? null, entry.use_count],
+        `INSERT INTO entries (id, title, content, fields, syntax_language, description, category_id, is_favorite, is_template, is_archived, is_protected, secret, created_at, updated_at, last_used_at, use_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, entry.title, entry.content, JSON.stringify(entry.fields), entry.syntax_language, entry.description ?? null, await resolve(entry.category), Number(entry.is_favorite), Number(entry.is_template), Number(entry.is_archived), Number(entry.is_protected), entry.secret ?? null, entry.created_at, entry.updated_at, entry.last_used_at ?? null, entry.use_count],
     );
     await setTags(db, id, entry.tags);
     await setVariables(db, id, entry.content, entry.fields, entry.variables);
@@ -163,9 +175,9 @@ async function overwriteEntry(db: Database, entry: ExportedEntry, resolve: Categ
     await run(
         db,
         `UPDATE entries SET title = ?, content = ?, fields = ?, syntax_language = ?, description = ?, category_id = ?, is_favorite = ?, is_template = ?, is_archived = ?,
-         created_at = ?, updated_at = ?, last_used_at = COALESCE(?, last_used_at), use_count = MAX(use_count, ?)
+         is_protected = ?, secret = ?, created_at = ?, updated_at = ?, last_used_at = COALESCE(?, last_used_at), use_count = MAX(use_count, ?)
          WHERE id = ?`,
-        [entry.title, entry.content, JSON.stringify(entry.fields), entry.syntax_language, entry.description ?? null, await resolve(entry.category), Number(entry.is_favorite), Number(entry.is_template), Number(entry.is_archived), entry.created_at, entry.updated_at, entry.last_used_at ?? null, entry.use_count, entry.id],
+        [entry.title, entry.content, JSON.stringify(entry.fields), entry.syntax_language, entry.description ?? null, await resolve(entry.category), Number(entry.is_favorite), Number(entry.is_template), Number(entry.is_archived), Number(entry.is_protected), entry.secret ?? null, entry.created_at, entry.updated_at, entry.last_used_at ?? null, entry.use_count, entry.id],
     );
     await setTags(db, entry.id, entry.tags);
     await setVariables(db, entry.id, entry.content, entry.fields, entry.variables);
@@ -181,14 +193,54 @@ async function clearLibrary(db: Database): Promise<void> {
     await run(db, 'DELETE FROM categories');
 }
 
-export function applyImport(db: Database, file: LibraryFile, mode: ImportMode): Promise<ImportResult> {
-    const incoming = dedupe(file.entries);
+interface VaultPlan {
+    /** The file's key becomes this library's key (nothing here was protected, or the library is being replaced). */
+    adopt: VaultHeader | null;
+    /** Re-encrypts a secret from the file's key to this library's key. */
+    translate: ((secret: string) => string) | null;
+}
 
-    return transaction(db, async () => {
+// Decides how the file's protected entries can be read once they are in this library.
+async function planVault(db: Database, file: LibraryFile, entries: ExportedEntry[], mode: ImportMode, filePassword?: string): Promise<VaultPlan> {
+    const plan: VaultPlan = { adopt: null, translate: null };
+    if (!entries.some((entry) => entry.is_protected)) {
+        return plan;
+    }
+    if (!file.vault) {
+        throw new Error('This file has protected entries but is missing the key needed to open them.');
+    }
+
+    const local = await readVaultHeader(db);
+    if (sameVault(local, file.vault)) {
+        return plan;
+    }
+    if (!local || mode === 'replace') {
+        return { ...plan, adopt: file.vault };
+    }
+    if (!filePassword) {
+        throw new Error('Enter the password that was used for the protected entries in this file.');
+    }
+    const fileKey = await unwrapDataKey(file.vault, filePassword);
+    const localKey = requireKey(db);
+    return { ...plan, translate: (secret) => encryptSecretWith(localKey, decryptSecretWith(fileKey, secret)) };
+}
+
+export async function applyImport(db: Database, file: LibraryFile, mode: ImportMode, filePassword?: string): Promise<ImportResult> {
+    const deduped = dedupe(file.entries);
+    const plan = await planVault(db, file, deduped, mode, filePassword);
+    const translate = plan.translate;
+    const incoming = translate
+        ? deduped.map((entry) => (entry.is_protected && entry.secret ? { ...entry, secret: translate(entry.secret) } : entry))
+        : deduped;
+
+    const outcome = await transaction(db, async () => {
         const result: ImportResult = { added: 0, updated: 0, skipped: 0 };
 
         if (mode === 'replace') {
             await clearLibrary(db);
+        }
+        if (plan.adopt) {
+            await writeVaultHeader(db, plan.adopt);
         }
 
         const resolve = categoryResolver(db);
@@ -218,4 +270,10 @@ export function applyImport(db: Database, file: LibraryFile, mode: ImportMode): 
         }
         return result;
     });
+
+    // Any key held in memory belonged to the replaced password, so the library starts locked again.
+    if (plan.adopt) {
+        lockVault(db);
+    }
+    return outcome;
 }

@@ -7,10 +7,12 @@ import * as organizer from '../database/organizerRepository.js';
 import { applyImport, buildLibraryFile, previewImport } from '../database/portability.js';
 import { getSettingsState, updateSettings } from './appSettings.js';
 import { createBackup, describeBackups } from './backup.js';
+import { clearClipboardLater, lockNow, notifyVaultChanged } from './vaultLock.js';
+import { changeVaultPassword, setupVault, unlockVault, vaultStatus } from '../database/vault.js';
+import { ChangePasswordSchema, PasswordSchema } from '../shared/vault.js';
 import { quickCapture, quickSearch } from './shortcutManager.js';
 import { showLibrary } from './windows.js';
 import {
-    ImportModeSchema,
     LibraryFileSchema,
     MAX_IMPORT_BYTES,
     type ExportResult,
@@ -19,6 +21,7 @@ import {
     type LibraryFile,
 } from '../shared/portability.js';
 import {
+    ApplyImportSchema,
     CopyPayloadSchema,
     EntryIdSchema,
     EntryIdsSchema,
@@ -121,8 +124,8 @@ export function registerIpc(db: Database, dbPath: string): void {
         return previewImport(db, parsed.data, fileName);
     });
 
-    ipcMain.handle('library:apply-import', async (_event, mode: unknown): Promise<ImportResult> => {
-        const parsedMode = ImportModeSchema.parse(mode);
+    ipcMain.handle('library:apply-import', async (_event, payload: unknown): Promise<ImportResult> => {
+        const { mode: parsedMode, filePassword } = ApplyImportSchema.parse(payload);
         if (!pendingImport) {
             throw new Error('Choose a file to import first.');
         }
@@ -136,8 +139,10 @@ export function registerIpc(db: Database, dbPath: string): void {
             await writeFile(backupPath, JSON.stringify(await buildLibraryFile(db, app.getVersion())), 'utf8');
         }
 
-        const result = await applyImport(db, file, parsedMode);
+        const result = await applyImport(db, file, parsedMode, filePassword);
         pendingImport = null;
+        // Replacing the library can bring in a different password, which locks protected entries.
+        notifyVaultChanged();
         return { ...result, backupPath };
     });
 
@@ -145,6 +150,29 @@ export function registerIpc(db: Database, dbPath: string): void {
         pendingImport = null;
     });
 
+    ipcMain.handle('vault:status', () => vaultStatus(db));
+    ipcMain.handle('vault:setup', async (_event, password: unknown) => {
+        const status = await setupVault(db, PasswordSchema.parse(password));
+        notifyVaultChanged();
+        return status;
+    });
+    ipcMain.handle('vault:unlock', async (_event, password: unknown) => {
+        const status = await unlockVault(db, PasswordSchema.parse(password));
+        notifyVaultChanged();
+        return status;
+    });
+    ipcMain.handle('vault:lock', () => {
+        lockNow(db);
+        return vaultStatus(db);
+    });
+    ipcMain.handle('vault:change-password', async (_event, payload: unknown) => {
+        const { current, next } = ChangePasswordSchema.parse(payload);
+        const status = await changeVaultPassword(db, current, next);
+        notifyVaultChanged();
+        return status;
+    });
+
+    ipcMain.handle('entries:get', (_event, id: unknown) => repo.getEntryById(db, EntryIdSchema.parse(id)));
     ipcMain.handle('entries:list', (_event, filter: unknown) => repo.listEntries(db, ListFilterSchema.parse(filter)));
     ipcMain.handle('entries:search', (_event, query: unknown, filter: unknown) =>
         repo.searchEntries(db, SearchQuerySchema.parse(query), filter === undefined ? undefined : ListFilterSchema.parse(filter)));
@@ -184,6 +212,9 @@ export function registerIpc(db: Database, dbPath: string): void {
         const { text, entryId } = CopyPayloadSchema.parse(payload);
         clipboard.writeText(text);
         if (entryId) {
+            if (await repo.isProtected(db, entryId)) {
+                clearClipboardLater(text);
+            }
             await repo.recordUse(db, entryId);
         }
     });

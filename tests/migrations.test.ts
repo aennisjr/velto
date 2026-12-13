@@ -76,7 +76,7 @@ describe('migrations', () => {
         await runMigrations(db, migrations);
         expect(await all(db, 'SELECT name FROM tags')).toEqual([{ name: 'Used' }]);
         expect(await all(db, 'SELECT entry_id, tag_id FROM entry_tags')).toEqual([{ entry_id: 'archived', tag_id: 'used' }]);
-        expect(await version(db)).toBe(5);
+        expect(await version(db)).toBe(6);
     });
 
     it('applies only pending migrations, in order', async () => {

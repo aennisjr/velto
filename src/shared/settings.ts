@@ -29,6 +29,11 @@ export function canonicalAccelerator(accelerator: string): string {
     return [...new Set(parts)].sort().concat(key).join('+');
 }
 
+// How long protected entries stay unlocked without keyboard or mouse activity.
+export const AUTO_LOCK_CHOICES = [1, 5, 15, 30, 60] as const;
+export const DEFAULT_AUTO_LOCK_MINUTES = 15;
+const AutoLockMinutesSchema = z.number().int().refine((value) => (AUTO_LOCK_CHOICES as readonly number[]).includes(value));
+
 export const SettingsSchema = z.object({
     shortcuts: z.object({
         quickSearch: AcceleratorSchema.catch(DEFAULT_SHORTCUTS.quickSearch),
@@ -36,6 +41,7 @@ export const SettingsSchema = z.object({
     }),
     launchAtLogin: z.boolean().catch(false),
     autoBackup: z.boolean().catch(true),
+    autoLockMinutes: AutoLockMinutesSchema.catch(DEFAULT_AUTO_LOCK_MINUTES),
 });
 
 export type AppSettings = z.infer<typeof SettingsSchema>;
@@ -45,6 +51,7 @@ export const SettingsPatchSchema = z
         shortcuts: z.object({ quickSearch: AcceleratorSchema, quickCapture: AcceleratorSchema }).partial(),
         launchAtLogin: z.boolean(),
         autoBackup: z.boolean(),
+        autoLockMinutes: AutoLockMinutesSchema,
     })
     .partial();
 
@@ -54,6 +61,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     shortcuts: { ...DEFAULT_SHORTCUTS },
     launchAtLogin: false,
     autoBackup: true,
+    autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES,
 };
 
 export type ShortcutsState = Record<ShortcutAction, ShortcutStatus>;

@@ -29,6 +29,10 @@ export interface LibraryEntry {
     is_favorite: boolean;
     is_template: boolean;
     is_archived: boolean;
+    /** The body is stored encrypted and needs the library password. */
+    is_protected: boolean;
+    /** Protected and currently locked: content, fields and variables are withheld. */
+    is_redacted: boolean;
     created_at: string;
     updated_at: string;
     last_used_at?: string;

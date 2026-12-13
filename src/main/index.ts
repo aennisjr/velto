@@ -6,6 +6,7 @@ import { AUTO_BACKUP_INTERVAL_MS, runAutoBackup } from './backup.js';
 import { applyStoredSettings, HIDDEN_FLAG } from './appSettings.js';
 import { loadSettings } from '../database/settingsRepository.js';
 import { registerIpc } from './ipc.js';
+import { startAutoLock } from './vaultLock.js';
 import { preparePopups, quickCapture, quickSearch, unregisterShortcuts } from './shortcutManager.js';
 import { createTray, destroyTray, markQuitting, showLibrary } from './windows.js';
 
@@ -42,6 +43,7 @@ async function startApplication(): Promise<void> {
         return;
     }
     registerIpc(db, path.join(app.getPath('userData'), 'velto.db'));
+    startAutoLock(db);
     createTray([
         { label: 'Quick Search', click: quickSearch.toggle },
         { label: 'Quick Capture', click: quickCapture.toggle },

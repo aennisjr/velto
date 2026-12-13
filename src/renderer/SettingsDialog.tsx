@@ -3,6 +3,7 @@ import { Download, Upload, X } from 'lucide-react';
 import type { ImportMode, ImportPreview, ImportResult } from '../shared/portability.js';
 import GeneralSettings from './GeneralSettings.js';
 import OrganizeSettings from './OrganizeSettings.js';
+import SecuritySettings from './SecuritySettings.js';
 
 interface Props {
     onClose: () => void;
@@ -30,6 +31,7 @@ export default function SettingsDialog({ onClose, onImported, onOrganized }: Pro
     const dialogRef = useRef<HTMLDivElement>(null);
     const [mode, setMode] = useState<ImportMode>('merge');
     const [confirmReplace, setConfirmReplace] = useState(false);
+    const [filePassword, setFilePassword] = useState('');
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -113,6 +115,7 @@ export default function SettingsDialog({ onClose, onImported, onOrganized }: Pro
             setPreview(result);
             setMode('merge');
             setConfirmReplace(false);
+            setFilePassword('');
         }
     }
 
@@ -121,7 +124,8 @@ export default function SettingsDialog({ onClose, onImported, onOrganized }: Pro
             setConfirmReplace(true);
             return;
         }
-        const result = await run(() => window.velto.applyImport(mode));
+        const needsPassword = preview?.needsFilePassword && mode !== 'replace';
+        const result = await run(() => window.velto.applyImport(mode, needsPassword ? filePassword : undefined));
         if (result) {
             setPreview(null);
             onImported(result);
@@ -140,6 +144,8 @@ export default function SettingsDialog({ onClose, onImported, onOrganized }: Pro
                 </div>
 
                 <GeneralSettings />
+
+                <SecuritySettings />
 
                 <OrganizeSettings onChanged={onOrganized} />
 
@@ -187,6 +193,29 @@ export default function SettingsDialog({ onClose, onImported, onOrganized }: Pro
                                     </label>
                                 ))}
                             </div>
+
+                            {preview.protectedCount > 0 && preview.needsFilePassword && mode !== 'replace' && (
+                                <div className="import-password">
+                                    <p className="muted">
+                                        {plural(preview.protectedCount, 'entry')} in this file {preview.protectedCount === 1 ? 'is' : 'are'} protected with a different password. Enter that password to re-encrypt {preview.protectedCount === 1 ? 'it' : 'them'} with yours. Unlock your own protected entries first.
+                                    </p>
+                                    <input
+                                        className="field"
+                                        type="password"
+                                        aria-label="Password for this file"
+                                        placeholder="Password for this file"
+                                        value={filePassword}
+                                        maxLength={256}
+                                        onChange={(event) => setFilePassword(event.target.value)}
+                                    />
+                                </div>
+                            )}
+                            {preview.protectedCount > 0 && mode === 'replace' && preview.needsFilePassword && (
+                                <p className="warning-text">Your library password will be replaced by the password used in this file.</p>
+                            )}
+                            {preview.protectedCount > 0 && !preview.needsFilePassword && (
+                                <p className="muted">{plural(preview.protectedCount, 'entry')} in this file {preview.protectedCount === 1 ? 'is' : 'are'} password protected and will stay protected.</p>
+                            )}
 
                             {confirmReplace && (
                                 <p className="warning-text" role="alert">

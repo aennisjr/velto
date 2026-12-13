@@ -207,7 +207,7 @@ describe('library file validation', () => {
 
     it.each([
         ['wrong format', { ...base, format: 'other' }],
-        ['newer version', { ...base, version: 6 }],
+        ['newer version', { ...base, version: 7 }],
         ['missing entries', { format: base.format, version: 1, exported_at: base.exported_at }],
         ['bad timestamp', { ...base, exported_at: 'yesterday' }],
         ['empty title', { ...base, entries: [{ id: '1', title: '  ', content: '', created_at: base.exported_at, updated_at: base.exported_at }] }],

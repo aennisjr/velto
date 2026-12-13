@@ -3,6 +3,7 @@ import type { SyntaxLanguage } from './syntaxLanguages.js';
 import type { ExportResult, ImportMode, ImportPreview, ImportResult } from './portability.js';
 import type { BackupInfo, SettingsPatch, SettingsState } from './settings.js';
 import type { LibraryEntryDraft } from './validators.js';
+import type { VaultStatus } from './vault.js';
 
 export interface VeltoApi {
     platform: string;
@@ -20,12 +21,21 @@ export interface VeltoApi {
     openBackupFolder(): Promise<void>;
     exportLibrary(): Promise<ExportResult | null>;
     chooseImportFile(): Promise<ImportPreview | null>;
-    applyImport(mode: ImportMode): Promise<ImportResult>;
+    /** filePassword unlocks the file's protected entries when they use a different password from this library. */
+    applyImport(mode: ImportMode, filePassword?: string): Promise<ImportResult>;
     cancelImport(): Promise<void>;
     appVersion(): Promise<string>;
     /** True only for the first call after the installer launched the app. */
     consumeFirstRun(): Promise<boolean>;
     databaseStatus(): Promise<{ ready: boolean; path: string | null }>;
+    vaultStatus(): Promise<VaultStatus>;
+    setupVault(password: string): Promise<VaultStatus>;
+    unlockVault(password: string): Promise<VaultStatus>;
+    lockVault(): Promise<VaultStatus>;
+    changeVaultPassword(current: string, next: string): Promise<VaultStatus>;
+    /** Fires in every window when protected entries are locked or unlocked. */
+    onVaultChanged(listener: () => void): () => void;
+    getEntry(id: string): Promise<LibraryEntry>;
     listEntries(filter: ListFilter): Promise<EntryResults<LibraryEntry>>;
     searchEntries(query: string, filter?: ListFilter): Promise<EntryResults<SearchResult>>;
     listTags(): Promise<string[]>;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, Check, Clock, Copy, Folder, Library, Pencil, Plus, Search, Settings as SettingsIcon, Sparkles, Square, Star, Tag, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, Clock, Copy, Folder, Library, Lock, LockOpen, Pencil, Plus, Search, Settings as SettingsIcon, Sparkles, Square, Star, Tag, Trash2 } from 'lucide-react';
 import type { CategorySummary, LibraryEntry, LibraryView } from '../shared/types.js';
 import type { LibraryEntryDraft } from '../shared/validators.js';
 import { SYNTAX_LANGUAGES, type SyntaxLanguage } from '../shared/syntaxLanguages.js';
@@ -9,6 +9,8 @@ import SyntaxContent from './SyntaxContent.js';
 import ThemeMenu from './ThemeMenu.js';
 import SettingsDialog from './SettingsDialog.js';
 import WelcomeDialog from './WelcomeDialog.js';
+import UnlockPrompt from './UnlockPrompt.js';
+import type { VaultStatus } from '../shared/vault.js';
 
 
 type Mode = 'view' | 'edit' | 'new' | 'use';
@@ -51,7 +53,11 @@ export default function App() {
     const [savingLanguage, setSavingLanguage] = useState(false);
     const [appVersion, setAppVersion] = useState<string | null>(null);
     const [welcomeOpen, setWelcomeOpen] = useState(false);
+    const [vault, setVault] = useState<VaultStatus>({ configured: false, unlocked: false });
+    const [vaultEpoch, setVaultEpoch] = useState(0);
     const requestId = useRef(0);
+    const detailRef = useRef<LibraryEntry | null>(null);
+    detailRef.current = detail;
     const searchRef = useRef<HTMLInputElement>(null);
     const toastTimer = useRef<number | undefined>(undefined);
 
@@ -110,6 +116,37 @@ export default function App() {
     }, []);
 
     useEffect(() => {
+        const load = () => void window.velto.vaultStatus().then(setVault).catch(() => undefined);
+        load();
+        return window.velto.onVaultChanged(() => {
+            load();
+            setVaultEpoch((value) => value + 1);
+        });
+    }, []);
+
+    // Locking or unlocking changes what every protected entry shows, including the one open here.
+    useEffect(() => {
+        if (vaultEpoch === 0) {
+            return;
+        }
+        void refresh();
+        const current = detailRef.current;
+        if (current) {
+            window.velto
+                .getEntry(current.id)
+                .then((fresh) => {
+                    setDetail((shown) => (shown?.id === fresh.id ? fresh : shown));
+                    if (fresh.is_redacted) {
+                        setMode((value) => (value === 'use' ? 'view' : value));
+                    }
+                })
+                .catch(() => setDetail(null));
+        }
+        // refresh is intentionally read at the time of the change only.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [vaultEpoch]);
+
+    useEffect(() => {
         void window.velto.consumeFirstRun().then(setWelcomeOpen).catch(() => undefined);
     }, []);
 
@@ -158,7 +195,7 @@ export default function App() {
     }
 
     function startEdit(): void {
-        if (detail && guard()) {
+        if (detail && !detail.is_redacted && guard()) {
             setMode('edit');
         }
     }
@@ -186,7 +223,9 @@ export default function App() {
     }
 
     function primaryAction(entry: LibraryEntry): void {
-        if (entry.is_template) {
+        if (entry.is_redacted) {
+            select(entry);
+        } else if (entry.is_template) {
             setDetail(entry);
             setMode('use');
         } else {
@@ -386,6 +425,16 @@ export default function App() {
                     ))}
                 </nav>
                 <div className="sidebar-footer">
+                    {vault.configured && vault.unlocked && (
+                        <button
+                            className="icon-btn"
+                            aria-label="Lock protected entries"
+                            title="Lock protected entries"
+                            onClick={() => void window.velto.lockVault().then(setVault)}
+                        >
+                            <LockOpen size={16} />
+                        </button>
+                    )}
                     <span className="app-version" aria-label={appVersion ? `Version ${appVersion}` : 'Loading version'}>
                         {appVersion ? `v${appVersion}` : ''}
                     </span>
@@ -443,10 +492,11 @@ export default function App() {
                                 <span className="item-title">
                                     {selectionMode && (selectedIds.includes(entry.id) ? <Check size={14} className="bulk-check checked" /> : <Square size={14} className="bulk-check" />)}
                                     {entry.is_favorite && <Star size={12} className="fav" fill="currentColor" />}
+                                    {entry.is_protected && <Lock size={12} className="lock-icon" aria-label="Password protected" />}
                                     {entry.title}
                                     {entry.is_template && <span className="badge">Template</span>}
                                 </span>
-                                <span className="item-preview">{preview || 'Empty'}</span>
+                                <span className="item-preview">{entry.is_redacted ? 'Locked' : preview || 'Empty'}</span>
                             </button>
                         </li>
                     ))}
@@ -477,10 +527,10 @@ export default function App() {
                     </p>
                 )}
                 {mode === 'new' && (
-                    <EntryEditor key="new" entry={null} categories={categories} defaultCategoryId={categoryId} onSave={saveDraft} onCancel={() => guard() && setMode('view')} onDirtyChange={setDirty} />
+                    <EntryEditor key="new" entry={null} vault={vault} categories={categories} defaultCategoryId={categoryId} onSave={saveDraft} onCancel={() => guard() && setMode('view')} onDirtyChange={setDirty} />
                 )}
                 {mode === 'edit' && detail && (
-                    <EntryEditor key={detail.id} entry={detail} categories={categories} onSave={saveDraft} onCancel={() => guard() && setMode('view')} onDirtyChange={setDirty} />
+                    <EntryEditor key={detail.id} entry={detail} vault={vault} categories={categories} onSave={saveDraft} onCancel={() => guard() && setMode('view')} onDirtyChange={setDirty} />
                 )}
                 {mode === 'use' && detail && (
                     <TemplateUse entry={detail} onCopy={(text) => copyText(text, detail)} onClose={() => setMode('view')} />
@@ -488,7 +538,9 @@ export default function App() {
                 {mode === 'view' && detail && (
                     <article className="entry">
                         <header>
-                            <h1>{detail.title}</h1>
+                            <h1>
+                                {detail.is_protected && <Lock size={18} className="lock-icon" aria-label="Password protected" />} {detail.title}
+                            </h1>
                             {detailCategory && (
                                 <p className="entry-category">
                                     <Folder size={13} /> {detailCategory.name}
@@ -505,24 +557,31 @@ export default function App() {
                                 </div>
                             )}
                         </header>
+                        {detail.is_redacted && <UnlockPrompt onUnlocked={() => undefined} />}
                         <div className="actions">
-                            {detail.is_template ? (
+                            {detail.is_redacted ? null : detail.is_template ? (
                                 <button className="btn primary" onClick={() => primaryAction(detail)}>
                                     <Sparkles size={15} /> Use Template
                                 </button>
                             ) : null}
-                            <button className={`btn${detail.is_template ? '' : ' primary'}`} onClick={() => void copyText(detail.content, detail)}>
-                                <Copy size={15} /> {detail.is_template ? 'Copy raw' : 'Copy'}
-                            </button>
-                            <button className="btn" onClick={startEdit}>
-                                <Pencil size={15} /> Edit
-                            </button>
+                            {!detail.is_redacted && (
+                                <>
+                                    <button className={`btn${detail.is_template ? '' : ' primary'}`} onClick={() => void copyText(detail.content, detail)}>
+                                        <Copy size={15} /> {detail.is_template ? 'Copy raw' : 'Copy'}
+                                    </button>
+                                    <button className="btn" onClick={startEdit}>
+                                        <Pencil size={15} /> Edit
+                                    </button>
+                                </>
+                            )}
                             <button className="btn" onClick={() => void toggleFavorite(detail)}>
                                 <Star size={15} fill={detail.is_favorite ? 'currentColor' : 'none'} /> {detail.is_favorite ? 'Unfavorite' : 'Favorite'}
                             </button>
-                            <button className="btn" onClick={() => void duplicate(detail)}>
-                                Duplicate
-                            </button>
+                            {!detail.is_redacted && (
+                                <button className="btn" onClick={() => void duplicate(detail)}>
+                                    Duplicate
+                                </button>
+                            )}
                             <button className="btn" onClick={() => void toggleArchive(detail)}>
                                 {detail.is_archived ? <ArchiveRestore size={15} /> : <Archive size={15} />} {detail.is_archived ? 'Restore' : 'Archive'}
                             </button>
@@ -536,7 +595,7 @@ export default function App() {
                                 </button>
                             )}
                         </div>
-                        <SyntaxContent content={detail.content} isTemplate={detail.is_template} language={detail.syntax_language} />
+                        {!detail.is_redacted && <SyntaxContent content={detail.content} isTemplate={detail.is_template} language={detail.syntax_language} />}
                         {detail.fields.map((field, index) => (
                             <section className="additional-field-preview" key={index} aria-label={field.label}>
                                 <h3>{field.label}</h3>
@@ -548,7 +607,7 @@ export default function App() {
                                 </div>
                             </section>
                         ))}
-                        <div className="syntax-language">
+                        <div className="syntax-language" hidden={detail.is_redacted}>
                             <label htmlFor="syntax-language-select">Syntax highlighting</label>
                             <select
                                 id="syntax-language-select"

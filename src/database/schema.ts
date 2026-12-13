@@ -41,6 +41,12 @@ const VERSION_5_SQL = `
 ALTER TABLE entries ADD COLUMN fields TEXT NOT NULL DEFAULT '[]';
 `;
 
+// Protected entries keep content and fields empty; their body lives encrypted in secret.
+const VERSION_6_SQL = `
+ALTER TABLE entries ADD COLUMN is_protected INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE entries ADD COLUMN secret TEXT;
+`;
+
 // Version 1 is the original schema. It is idempotent, so libraries created before versioning upgrade cleanly.
 // Later schema changes are added here as new numbered migrations.
 export function loadMigrations(): Migration[] {
@@ -50,5 +56,6 @@ export function loadMigrations(): Migration[] {
         { version: 3, sql: VERSION_3_SQL },
         { version: 4, sql: VERSION_4_SQL },
         { version: 5, sql: VERSION_5_SQL },
+        { version: 6, sql: VERSION_6_SQL },
     ];
 }

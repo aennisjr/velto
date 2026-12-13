@@ -24,7 +24,7 @@ try {
     assert.equal(await page.evaluate(() => typeof process), 'undefined', 'process must not leak into renderer');
     assert.deepEqual(
         await page.evaluate(() => Object.keys(window.velto).sort()),
-        ['appVersion', 'applyImport', 'backupInfo', 'backupNow', 'cancelImport', 'chooseImportFile', 'consumeFirstRun', 'copyText', 'createCategory', 'createEntry', 'databaseStatus', 'deleteCategory', 'deleteEntries', 'deleteEntry', 'deleteTag', 'duplicateEntry', 'exportLibrary', 'getSettings', 'hideQuickCapture', 'hideQuickSearch', 'listCategories', 'listEntries', 'listTagUsage', 'listTags', 'onLibraryShown', 'onQuickCaptureShown', 'onQuickSearchShown', 'openBackupFolder', 'openLibrary', 'platform', 'readClipboard', 'renameCategory', 'renameTag', 'searchEntries', 'setArchived', 'setSyntaxLanguage', 'toggleFavorite', 'updateEntry', 'updateSettings'],
+        ['appVersion', 'applyImport', 'backupInfo', 'backupNow', 'cancelImport', 'changeVaultPassword', 'chooseImportFile', 'consumeFirstRun', 'copyText', 'createCategory', 'createEntry', 'databaseStatus', 'deleteCategory', 'deleteEntries', 'deleteEntry', 'deleteTag', 'duplicateEntry', 'exportLibrary', 'getEntry', 'getSettings', 'hideQuickCapture', 'hideQuickSearch', 'listCategories', 'listEntries', 'listTagUsage', 'listTags', 'lockVault', 'onLibraryShown', 'onQuickCaptureShown', 'onQuickSearchShown', 'onVaultChanged', 'openBackupFolder', 'openLibrary', 'platform', 'readClipboard', 'renameCategory', 'renameTag', 'searchEntries', 'setArchived', 'setSyntaxLanguage', 'setupVault', 'toggleFavorite', 'unlockVault', 'updateEntry', 'updateSettings', 'vaultStatus'],
     );
     assert.equal(await app.evaluate(async ({ BrowserWindow }) => {
         const window = BrowserWindow.getAllWindows()[0];
@@ -46,7 +46,7 @@ try {
         .getByPlaceholder(/^Content/)
         .fill('Hello %name%,\n\nYour support ticket, %ticket_id%, has been updated.\n\n%message%\n\nBye %name%');
     await page.getByPlaceholder(/^Tags/).fill('support, customer');
-    assert.equal(await page.getByRole('checkbox').isChecked(), true, 'template auto-detected');
+    assert.equal(await page.getByRole('checkbox', { name: /Treat as a template/ }).isChecked(), true, 'template auto-detected');
     assert.equal(await page.locator('.variable-row .chip').count(), 3, 'three unique variables');
     await page.keyboard.press('Control+Enter');
     await page.getByText('Saved').waitFor();

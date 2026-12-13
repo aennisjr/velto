@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, Search, Sparkles, Star } from 'lucide-react';
+import { ExternalLink, Lock, Search, Sparkles, Star } from 'lucide-react';
 import type { LibraryEntry } from '../shared/types.js';
 import { entryVariableNames } from '../shared/template.js';
 import TemplateUse from './TemplateUse.js';
 import { initTheme } from './ThemeMenu.js';
+import UnlockPrompt from './UnlockPrompt.js';
 
 interface Result {
     entry: LibraryEntry;
@@ -26,6 +27,7 @@ export default function QuickSearch() {
     const [truncated, setTruncated] = useState(false);
     const [selected, setSelected] = useState(0);
     const [template, setTemplate] = useState<LibraryEntry | null>(null);
+    const [unlocking, setUnlocking] = useState<LibraryEntry | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loaded, setLoaded] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -70,18 +72,21 @@ export default function QuickSearch() {
         return window.velto.onQuickSearchShown(() => {
             initTheme();
             setTemplate(null);
+            setUnlocking(null);
             setQuery('');
             void load('');
             inputRef.current?.focus();
         });
     }, [load]);
 
+    useEffect(() => window.velto.onVaultChanged(() => void load(query)), [load, query]);
+
     useEffect(() => {
         listRef.current?.children[selected]?.scrollIntoView({ block: 'nearest' });
     }, [selected, results]);
 
     useEffect(() => {
-        if (template) {
+        if (template || unlocking) {
             return;
         }
         inputRef.current?.focus();
@@ -92,7 +97,7 @@ export default function QuickSearch() {
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [template]);
+    }, [template, unlocking]);
 
     const copyAndClose = useCallback(async (text: string, entry: LibraryEntry) => {
         try {
@@ -104,7 +109,9 @@ export default function QuickSearch() {
     }, []);
 
     function choose(entry: LibraryEntry): void {
-        if (needsForm(entry)) {
+        if (entry.is_redacted) {
+            setUnlocking(entry);
+        } else if (needsForm(entry)) {
             setTemplate(entry);
         } else {
             void copyAndClose(entry.content, entry);
@@ -128,6 +135,27 @@ export default function QuickSearch() {
     }
 
     const activeId = useMemo(() => results[selected]?.entry.id, [results, selected]);
+
+    if (unlocking) {
+        return (
+            <div className="quick">
+                <div className="quick-template">
+                    <UnlockPrompt
+                        message={`“${unlocking.title}” is password protected.`}
+                        onCancel={() => setUnlocking(null)}
+                        onUnlocked={() => {
+                            const id = unlocking.id;
+                            setUnlocking(null);
+                            void window.velto
+                                .getEntry(id)
+                                .then(choose)
+                                .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Could not open the entry.'));
+                        }}
+                    />
+                </div>
+            </div>
+        );
+    }
 
     if (template) {
         return (
@@ -174,6 +202,7 @@ export default function QuickSearch() {
                     >
                         <div className="quick-title">
                             {entry.is_favorite && <Star size={12} className="fav" />}
+                            {entry.is_protected && <Lock size={12} className="lock-icon" aria-label="Password protected" />}
                             <span>{entry.title}</span>
                             {entry.is_template && (
                                 <span className="badge">
@@ -181,7 +210,7 @@ export default function QuickSearch() {
                                 </span>
                             )}
                         </div>
-                        <div className="quick-preview">{preview}</div>
+                        <div className="quick-preview">{entry.is_redacted ? 'Locked — press Enter to unlock' : preview}</div>
                     </li>
                 ))}
             </ul>

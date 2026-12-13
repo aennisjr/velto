@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CategorySummary, EntryField, LibraryEntry, VariableFieldType } from '../shared/types.js';
 import type { LibraryEntryDraft } from '../shared/validators.js';
 import { entryVariableNames } from '../shared/template.js';
+import type { VaultStatus } from '../shared/vault.js';
+import UnlockPrompt from './UnlockPrompt.js';
 
 interface Props {
     entry: LibraryEntry | null;
+    vault: VaultStatus;
     categories: CategorySummary[];
     defaultCategoryId?: string;
     onSave: (draft: LibraryEntryDraft) => Promise<void>;
@@ -53,7 +56,7 @@ function deriveTitle(content: string): string {
     return firstLine.trim().slice(0, 60);
 }
 
-export default function EntryEditor({ entry, categories, defaultCategoryId, onSave, onCancel, onDirtyChange }: Props) {
+export default function EntryEditor({ entry, vault, categories, defaultCategoryId, onSave, onCancel, onDirtyChange }: Props) {
     const initial = useMemo(
         () => ({
             title: entry?.title ?? '',
@@ -80,7 +83,12 @@ export default function EntryEditor({ entry, categories, defaultCategoryId, onSa
     );
 
     const key = draftKey(entry?.id);
+    // Protected entries never get a recovery copy on disk, so there is nothing to restore for them.
     const [recovered, setRecovered] = useState<Draft | null>(() => {
+        if (entry?.is_protected) {
+            localStorage.removeItem(key);
+            return null;
+        }
         const stored = readDraft(key);
         return stored && JSON.stringify(stored) !== JSON.stringify(initial) ? stored : null;
     });
@@ -93,6 +101,7 @@ export default function EntryEditor({ entry, categories, defaultCategoryId, onSa
     const [isTemplate, setIsTemplate] = useState(start.isTemplate);
     const [categoryId, setCategoryId] = useState(start.categoryId);
     const [forms, setForms] = useState<Record<string, VariableForm>>(start.forms ?? initial.forms);
+    const [isProtected, setIsProtected] = useState(entry?.is_protected ?? false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const templateTouched = useRef(entry !== null || recovered !== null);
@@ -112,11 +121,13 @@ export default function EntryEditor({ entry, categories, defaultCategoryId, onSa
         JSON.stringify(fields) !== JSON.stringify(initial.fields) ||
         tagsText !== initial.tags ||
         categoryId !== initial.categoryId ||
-        isTemplate !== initial.isTemplate;
+        isTemplate !== initial.isTemplate ||
+        isProtected !== (entry?.is_protected ?? false);
 
     // Unsaved work survives a crash or accidental close; it is removed on save or an explicit cancel.
+    // Protected text stays out of localStorage, which is written to disk unencrypted.
     useEffect(() => {
-        if (!dirty) {
+        if (!dirty || isProtected) {
             localStorage.removeItem(key);
             return;
         }
@@ -129,7 +140,7 @@ export default function EntryEditor({ entry, categories, defaultCategoryId, onSa
             }
         }, 400);
         return () => window.clearTimeout(timer);
-    }, [dirty, key, title, description, content, fields, tagsText, isTemplate, categoryId, forms]);
+    }, [dirty, isProtected, key, title, description, content, fields, tagsText, isTemplate, categoryId, forms]);
 
     useEffect(() => {
         onDirtyChange(dirty);
@@ -172,6 +183,7 @@ export default function EntryEditor({ entry, categories, defaultCategoryId, onSa
                 is_template: isTemplate,
                 is_favorite: entry?.is_favorite ?? false,
                 is_archived: entry?.is_archived ?? false,
+                is_protected: isProtected,
                 category_id: categoryId || undefined,
                 variables: variables.map((name) => {
                     const form = formFor(name);
@@ -386,6 +398,19 @@ export default function EntryEditor({ entry, categories, defaultCategoryId, onSa
                 />
                 Treat as a template (adds “Use Template”)
             </label>
+            <label className="check">
+                <input
+                    type="checkbox"
+                    checked={isProtected}
+                    disabled={!vault.configured || !vault.unlocked}
+                    onChange={(event) => setIsProtected(event.target.checked)}
+                />
+                Password protect this entry (title, description and tags stay searchable)
+            </label>
+            {!vault.configured && <p className="muted">Set a password in Settings → Security to protect entries.</p>}
+            {vault.configured && !vault.unlocked && (
+                <UnlockPrompt autoFocus={false} message="Enter your password to turn protection on or off." onUnlocked={() => undefined} />
+            )}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="actions">
                 <button type="submit" className="btn primary" disabled={saving}>

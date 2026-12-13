@@ -204,7 +204,7 @@ describe('categories in export and import', () => {
     it('exports category names, including empty categories', async () => {
         const { db, entry } = await source();
         const file = await buildLibraryFile(db);
-        expect(file.version).toBe(5);
+        expect(file.version).toBe(6);
         expect(file.categories).toEqual(['Empty', 'Sales']);
         expect(file.entries.find((e) => e.id === entry.id)?.category).toBe('Sales');
     });

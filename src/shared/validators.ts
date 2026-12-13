@@ -36,6 +36,7 @@ export const LibraryEntryDraftSchema = z.object({
     is_favorite: z.boolean().default(false),
     is_template: z.boolean().default(false),
     is_archived: z.boolean().default(false),
+    is_protected: z.boolean().default(false),
     tags: z.array(z.string().trim().min(1).max(50)).max(50).default([]),
     variables: z.array(TemplateVariableSchema).max(100).optional(),
 });
@@ -62,6 +63,11 @@ export const RenameCategorySchema = z.object({ id: z.string().min(1).max(100), n
 export const CopyPayloadSchema = z.object({
     text: z.string().max(1000000),
     entryId: EntryIdSchema.optional(),
+});
+
+export const ApplyImportSchema = z.object({
+    mode: z.enum(['merge', 'duplicate', 'replace']),
+    filePassword: z.string().min(1).max(256).optional(),
 });
 
 export type LibraryEntryDraft = z.input<typeof LibraryEntryDraftSchema>;

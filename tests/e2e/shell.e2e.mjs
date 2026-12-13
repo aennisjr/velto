@@ -50,7 +50,7 @@ try {
     await app.firstWindow();
     await waitForLibrary();
 
-    assert.equal(await readUserVersion(join(userData, 'velto.db')), 5, 'database is at schema version 5');
+    assert.equal(await readUserVersion(join(userData, 'velto.db')), 6, 'database is at schema version 6');
 
     // Closing the window hides it to the tray instead of quitting
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !/#\/(quick|capture)/.test(w.webContents.getURL())).close());
@@ -78,7 +78,7 @@ try {
     app = await electron.launch({ args });
     await app.firstWindow();
     await waitForLibrary('Persisted on quit');
-    assert.equal(await readUserVersion(join(userData, 'velto.db')), 5);
+    assert.equal(await readUserVersion(join(userData, 'velto.db')), 6);
     await app.close();
     app = undefined;
     console.log('SHELL E2E PASSED');

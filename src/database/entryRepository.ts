@@ -4,6 +4,7 @@ import type { EntryField, EntryResults, LibraryEntry, ListFilter, SearchResult, 
 import type { SyntaxLanguage } from '../shared/syntaxLanguages.js';
 import { entryVariableNames } from '../shared/template.js';
 import { EntryFieldsSchema, LibraryEntryDraftSchema, type LibraryEntryDraft } from '../shared/validators.js';
+import { decryptSecret, encryptSecret, isUnlocked, requireKey, type EntrySecret } from './vault.js';
 
 type Row = Record<string, unknown>;
 
@@ -117,12 +118,30 @@ export async function loadVariables(db: Database, ids: string[]): Promise<Map<st
     return result;
 }
 
-function toEntry(row: Row, tags: string[], variables: TemplateVariable[]): LibraryEntry {
+// A protected row's body comes from its decrypted secret, or is withheld while the vault is locked.
+function body(db: Database, row: Row, variables: TemplateVariable[]): EntrySecret & { redacted: boolean } {
+    if (!row.is_protected) {
+        return { content: String(row.content), fields: EntryFieldsSchema.parse(JSON.parse(String(row.fields))), variables, redacted: false };
+    }
+    if (!isUnlocked(db) || row.secret == null) {
+        return { content: '', fields: [], variables: [], redacted: true };
+    }
+    try {
+        return { ...decryptSecret(db, String(row.secret)), redacted: false };
+    } catch (error) {
+        // One damaged entry must not stop the rest of the library from loading.
+        console.error(`Could not decrypt entry ${String(row.id)}:`, error);
+        return { content: '', fields: [], variables: [], redacted: true };
+    }
+}
+
+function toEntry(db: Database, row: Row, tags: string[], variables: TemplateVariable[]): LibraryEntry {
+    const { content, fields, variables: entryVariables, redacted } = body(db, row, variables);
     return {
         id: String(row.id),
         title: String(row.title),
-        content: String(row.content),
-        fields: EntryFieldsSchema.parse(JSON.parse(String(row.fields))),
+        content,
+        fields,
         syntax_language: String(row.syntax_language ?? 'plaintext') as LibraryEntry['syntax_language'],
         description: row.description == null ? undefined : String(row.description),
         category_id: row.category_id == null ? undefined : String(row.category_id),
@@ -130,18 +149,20 @@ function toEntry(row: Row, tags: string[], variables: TemplateVariable[]): Libra
         is_favorite: Boolean(row.is_favorite),
         is_template: Boolean(row.is_template),
         is_archived: Boolean(row.is_archived),
+        is_protected: Boolean(row.is_protected),
+        is_redacted: redacted,
         created_at: String(row.created_at),
         updated_at: String(row.updated_at),
         last_used_at: row.last_used_at == null ? undefined : String(row.last_used_at),
         use_count: Number(row.use_count ?? 0),
-        variables,
+        variables: entryVariables,
     };
 }
 
 async function hydrate(db: Database, rows: Row[]): Promise<LibraryEntry[]> {
     const ids = rows.map((row) => String(row.id));
     const [tags, variables] = await Promise.all([loadTags(db, ids), loadVariables(db, ids)]);
-    return rows.map((row) => toEntry(row, tags.get(String(row.id)) ?? [], variables.get(String(row.id)) ?? []));
+    return rows.map((row) => toEntry(db, row, tags.get(String(row.id)) ?? [], variables.get(String(row.id)) ?? []));
 }
 
 async function deleteUnusedTags(db: Database, ids: string[]): Promise<void> {
@@ -167,6 +188,19 @@ export async function setTags(db: Database, entryId: string, tags: string[]): Pr
 }
 
 // Definitions are retained only while their placeholders appear in content or fields.
+// Keeps only definitions whose placeholders appear, matching what setVariables stores for plain entries.
+export function presentVariables(content: string, fields: EntryField[], variables: TemplateVariable[]): TemplateVariable[] {
+    const present = new Set(entryVariableNames(content, fields));
+    const seen = new Set<string>();
+    return variables.filter((variable) => {
+        if (!present.has(variable.name) || seen.has(variable.name)) {
+            return false;
+        }
+        seen.add(variable.name);
+        return true;
+    });
+}
+
 export async function setVariables(db: Database, entryId: string, content: string, fields: EntryField[], variables?: TemplateVariable[]): Promise<void> {
     const present = new Set(entryVariableNames(content, fields));
 
@@ -205,7 +239,9 @@ export async function reindex(db: Database, entryId: string): Promise<void> {
     await run(
         db,
         `INSERT INTO entries_fts (rowid, title, content, description, category_name, tag_names)
-         SELECT e.rowid, e.title, e.content || ' ' || COALESCE((SELECT group_concat(json_extract(value, '$.label') || ' ' || json_extract(value, '$.value'), ' ') FROM json_each(e.fields)), ''), COALESCE(e.description, ''),
+         SELECT e.rowid, e.title,
+                CASE WHEN e.is_protected THEN '' ELSE e.content || ' ' || COALESCE((SELECT group_concat(json_extract(value, '$.label') || ' ' || json_extract(value, '$.value'), ' ') FROM json_each(e.fields)), '') END,
+                COALESCE(e.description, ''),
                 COALESCE((SELECT name FROM categories WHERE id = e.category_id), ''),
                 COALESCE((SELECT group_concat(t.name, ' ') FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE et.entry_id = e.id), '')
          FROM entries e WHERE e.id = ?`,
@@ -221,20 +257,32 @@ export async function getEntryById(db: Database, id: string): Promise<LibraryEnt
     return (await hydrate(db, [row]))[0];
 }
 
+// What goes in the plaintext columns: protected entries keep only an encrypted secret.
+function storedBody(db: Database, isProtected: boolean, secret: EntrySecret): { content: string; fields: string; secret: string | null } {
+    if (!isProtected) {
+        return { content: secret.content, fields: JSON.stringify(secret.fields), secret: null };
+    }
+    const variables = presentVariables(secret.content, secret.fields, secret.variables);
+    return { content: '', fields: '[]', secret: encryptSecret(db, { ...secret, variables }) };
+}
+
 export async function createEntry(db: Database, input: LibraryEntryDraft): Promise<LibraryEntry> {
     const draft = LibraryEntryDraftSchema.parse(input);
     const id = randomUUID();
     const now = new Date().toISOString();
 
+    const fields = draft.fields ?? [];
+    const stored = storedBody(db, draft.is_protected, { content: draft.content, fields, variables: draft.variables ?? [] });
+
     return transaction(db, async () => {
         await run(
             db,
-            `INSERT INTO entries (id, title, content, fields, syntax_language, description, category_id, is_favorite, is_template, is_archived, created_at, updated_at, use_count)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-            [id, draft.title, draft.content, JSON.stringify(draft.fields ?? []), draft.syntax_language, draft.description ?? null, draft.category_id ?? null, Number(draft.is_favorite), Number(draft.is_template), Number(draft.is_archived), now, now],
+            `INSERT INTO entries (id, title, content, fields, syntax_language, description, category_id, is_favorite, is_template, is_archived, is_protected, secret, created_at, updated_at, use_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+            [id, draft.title, stored.content, stored.fields, draft.syntax_language, draft.description ?? null, draft.category_id ?? null, Number(draft.is_favorite), Number(draft.is_template), Number(draft.is_archived), Number(draft.is_protected), stored.secret, now, now],
         );
         await setTags(db, id, draft.tags);
-        await setVariables(db, id, draft.content, draft.fields ?? [], draft.variables);
+        await setVariables(db, id, stored.content, fields, draft.is_protected ? [] : draft.variables);
         await reindex(db, id);
         return getEntryById(db, id);
     });
@@ -245,20 +293,34 @@ export async function updateEntry(db: Database, input: LibraryEntryDraft & { id:
     const id = input.id;
 
     return transaction(db, async () => {
-        const existing = await get(db, 'SELECT fields FROM entries WHERE id = ?', [id]);
+        const existing = await get(db, 'SELECT fields, is_protected, secret FROM entries WHERE id = ?', [id]);
         if (!existing) {
             throw new Error(`Entry not found: ${id}`);
         }
 
-        const fields = draft.fields ?? EntryFieldsSchema.parse(JSON.parse(String(existing.fields)));
+        // Rewriting or unprotecting a protected entry, or protecting one, needs the unlocked key.
+        if (existing.is_protected || draft.is_protected) {
+            requireKey(db);
+        }
+        const previous: EntrySecret = existing.is_protected && existing.secret != null
+            ? decryptSecret(db, String(existing.secret))
+            : { content: '', fields: EntryFieldsSchema.parse(JSON.parse(String(existing.fields))), variables: (await loadVariables(db, [id])).get(id) ?? [] };
+        const fields = draft.fields ?? previous.fields;
+        const variables = draft.variables ?? previous.variables;
+        const stored = storedBody(db, draft.is_protected, { content: draft.content, fields, variables });
+
         await run(
             db,
-            `UPDATE entries SET title = ?, content = ?, fields = ?, syntax_language = ?, description = ?, category_id = ?, is_favorite = ?, is_template = ?, is_archived = ?, updated_at = ?
+            `UPDATE entries SET title = ?, content = ?, fields = ?, syntax_language = ?, description = ?, category_id = ?, is_favorite = ?, is_template = ?, is_archived = ?, is_protected = ?, secret = ?, updated_at = ?
              WHERE id = ?`,
-            [draft.title, draft.content, JSON.stringify(fields), draft.syntax_language, draft.description ?? null, draft.category_id ?? null, Number(draft.is_favorite), Number(draft.is_template), Number(draft.is_archived), new Date().toISOString(), id],
+            [draft.title, stored.content, stored.fields, draft.syntax_language, draft.description ?? null, draft.category_id ?? null, Number(draft.is_favorite), Number(draft.is_template), Number(draft.is_archived), Number(draft.is_protected), stored.secret, new Date().toISOString(), id],
         );
         await setTags(db, id, draft.tags);
-        await setVariables(db, id, draft.content, fields, draft.variables);
+        if (draft.is_protected) {
+            await run(db, 'DELETE FROM template_variables WHERE entry_id = ?', [id]);
+        } else {
+            await setVariables(db, id, draft.content, fields, existing.is_protected ? variables : draft.variables);
+        }
         await reindex(db, id);
         return getEntryById(db, id);
     });
@@ -289,6 +351,9 @@ export function deleteEntries(db: Database, ids: string[]): Promise<void> {
 
 export async function duplicateEntry(db: Database, id: string): Promise<LibraryEntry> {
     const source = await getEntryById(db, id);
+    if (source.is_redacted) {
+        throw new Error('Unlock protected entries to duplicate this one.');
+    }
     return createEntry(db, {
         title: `${source.title} (copy)`.slice(0, 200),
         content: source.content,
@@ -299,6 +364,7 @@ export async function duplicateEntry(db: Database, id: string): Promise<LibraryE
         tags: source.tags,
         variables: source.variables,
         is_template: source.is_template,
+        is_protected: source.is_protected,
         is_favorite: false,
         is_archived: false,
     });
@@ -323,6 +389,11 @@ export function setSyntaxLanguage(db: Database, id: string, language: SyntaxLang
         await run(db, 'UPDATE entries SET syntax_language = ? WHERE id = ?', [language, id]);
         return getEntryById(db, id);
     });
+}
+
+export async function isProtected(db: Database, id: string): Promise<boolean> {
+    const row = await get(db, 'SELECT is_protected FROM entries WHERE id = ?', [id]);
+    return Boolean(row?.is_protected);
 }
 
 export function recordUse(db: Database, id: string): Promise<void> {
